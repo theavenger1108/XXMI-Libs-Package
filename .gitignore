@@ -11,6 +11,10 @@
 *.res
 *.vsps
 CopyToGamesLocal.bat
+.*.ilk
+.*.exp
+.*.pdb
+DirectX11/DStorageGPU.lib
 
 # Project specific ignores
 /7zip/7-zip.chm
@@ -193,6 +197,9 @@ $RECYCLE.BIN/
 
 # 'Smart Command Line Arguments' Visual Studio extension:
 *.args.json
+
+# Local improvement notes (not shared)
+/docs/improvement/
 
 # If you add anything else to this file add it to an existing group above if
 # applicable, or make a new group with a comment hinting as to what it is. If

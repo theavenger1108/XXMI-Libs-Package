@@ -16,6 +16,7 @@
 #include "profiling.h"
 #include "Hunting.h"
 #include "cursor.h"
+#include "Gdeflate.h"
 
 #include <D3DCompiler.h>
 
@@ -6589,7 +6590,33 @@ void CustomResource::LoadFromFile(ID3D11Device *mOrigDevice1)
 	EnsureCOM();
 
 	ext = filename.substr(filename.rfind(L"."));
-	if (!_wcsicmp(ext.c_str(), L".dds")) {
+	if (!_wcsicmp(ext.c_str(), L".gdds")) {
+		if (!G->gdeflate) {
+			static bool warned;
+			if (!warned) {
+				warned = true;
+				LogOverlayW(LOG_WARNING, L"GDDS textures are disabled: set gdeflate = 1 in the [Rendering] section\n");
+			}
+			hr = E_FAIL;
+		} else {
+			std::vector<uint8_t> dds;
+			ID3D11Texture2D *gpu_texture = nullptr;
+			LogInfoW(L"Loading custom resource %s as GDDS, bind_flags=0x%03x\n", filename.c_str(), bind_flags);
+			hr = Gdeflate::DecodeFile(filename.c_str(), mOrigDevice1, bind_flags, misc_flags,
+					override_color_space == CustomColorSpace::SRGB, &dds, &gpu_texture);
+			if (SUCCEEDED(hr)) {
+				if (gpu_texture) {
+					// Decoded straight into a texture owned by this device.
+					resource = gpu_texture;
+				} else {
+					hr = DirectX::CreateDDSTextureFromMemoryEx(mOrigDevice1,
+							dds.data(), dds.size(), 0,
+							D3D11_USAGE_DEFAULT, bind_flags, 0, misc_flags,
+							override_color_space == CustomColorSpace::SRGB, &resource, NULL, NULL);
+				}
+			}
+		}
+	} else if (!_wcsicmp(ext.c_str(), L".dds")) {
 		LogInfoW(L"Loading custom resource %s as DDS, bind_flags=0x%03x\n", filename.c_str(), bind_flags);
 		hr = DirectX::CreateDDSTextureFromFileEx(mOrigDevice1,
 				filename.c_str(), 0,

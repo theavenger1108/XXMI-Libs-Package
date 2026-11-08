@@ -209,6 +209,22 @@ void HackerSwapChain::RunFrameActions()
 
 	G->gFPSCounter.Update(system_tick_count);
 
+	// One line per 600 frames (~10 s) so stutter and hitches show up in the log.
+	float ms = G->gFrameTime * 1000.0f;
+	if (ms > 0.0f && ms < 5000.0f) {
+		ft_sum += ms;
+		if (ms > ft_max) ft_max = ms;
+		if (ms > 20.0f) ft_20++;
+		if (ms > 33.0f) ft_33++;
+		if (ms > 50.0f) ft_50++;
+		if (++ft_n == 600) {
+			LogInfo("FrameTime: %.1f ms avg, %.1f max, >20ms %u, >33ms %u, >50ms %u of %u frames\n",
+				ft_sum / ft_n, ft_max, ft_20, ft_33, ft_50, ft_n);
+			ft_sum = ft_max = 0.0f;
+			ft_n = ft_20 = ft_33 = ft_50 = 0;
+		}
+	}
+
 	// Run the command list here, before drawing the overlay so that a
 	// custom shader on the present call won't remove the overlay. Also,
 	// run this before most frame actions so that this can be considered as

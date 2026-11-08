@@ -28,6 +28,11 @@ protected:
 	HackerDevice *mHackerDevice;
 	HackerContext *mHackerContext;
 
+	// Per-swapchain frame-time counters for the 600-frame log line.
+	float ft_sum = 0.0f;
+	float ft_max = 0.0f;
+	unsigned ft_n = 0, ft_20 = 0, ft_33 = 0, ft_50 = 0;
+
 public:
 	HackerSwapChain(IDXGISwapChain1 *pSwapChain, HackerDevice *pDevice, HackerContext *pContext);
 	

@@ -502,6 +502,7 @@ struct Globals
 	int EXPORT_HLSL;		// 0=off, 1=HLSL only, 2=HLSL+OriginalASM, 3= HLSL+OriginalASM+recompiledASM
 	bool EXPORT_SHADERS, EXPORT_FIXED, EXPORT_BINARY, CACHE_SHADERS, SCISSOR_DISABLE;
 	int track_texture_updates;
+	int gdeflate;  // 0=off, 1=CPU, 2=GPU
 	bool assemble_signature_comments;
 	bool disassemble_undecipherable_custom_data;
 	bool patch_cb_offsets;
@@ -769,6 +770,7 @@ struct Globals
 		gFallbackScreenWidth(0),
 		gFallbackScreenHeight(0),
 		gForceDetectColorSpace(false),
+		gdeflate(0),
 		dump_all_profiles(false),
 		gSystemTickCount(0),
 		gTime(0),

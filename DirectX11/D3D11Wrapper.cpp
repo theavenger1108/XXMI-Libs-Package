@@ -4,6 +4,7 @@
 #include "Globals.h"
 #include "IniHandler.h"
 #include "HookedDXGI.h"
+#include "DStorageGPU.h"
 
 #include <locale>
 #include <chrono>
@@ -127,6 +128,7 @@ static bool InitializeDLL()
 
 void DestroyDLL()
 {
+	DStorageGPU::Shutdown();
 }
 
 int WINAPI D3DKMTCloseAdapter()

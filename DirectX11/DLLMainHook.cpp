@@ -2,6 +2,8 @@
 
 #include "HookedDXGI.h"
 #include "D3D11Wrapper.h"
+#include "DStorageGPU.h"
+#include "log.h"
 #include "util_min.h"
 #include "globals.h"
 
@@ -377,7 +379,16 @@ BOOL WINAPI DllMain(
 				delete TlsGetValue(tls_idx);
 				TlsFree(tls_idx);
 			}
-			DestroyDLL();
+			// D3D12 teardown can deadlock under the loader lock at process
+			// exit; only clean up when the DLL is explicitly unloaded. The OS
+			// reclaims the GPU objects at exit, so say so instead of leaving
+			// the log looking truncated.
+			if (!lpvReserved)
+				DestroyDLL();
+			else {
+				DStorageGPU::Abandon();
+				LogInfo("DStorageGPU: process exit, teardown deferred to avoid loader lock\n");
+			}
 			break;
 
 		case DLL_THREAD_ATTACH:

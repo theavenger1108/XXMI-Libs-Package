@@ -16,6 +16,8 @@
 #include "Hunting.h"
 #include "ShaderRegex.h"
 #include "cursor.h"
+#include "DStorageGPU.h"
+#include "Gdeflate.h"
 #include <chrono>
 
 #include "vector"
@@ -4710,6 +4712,23 @@ void LoadConfigFile()
 	G->CACHE_SHADERS = GetIniBool(L"Rendering", L"cache_shaders", false, NULL);
 	G->SCISSOR_DISABLE = GetIniBool(L"Rendering", L"rasterizer_disable_scissor", false, NULL);
 	G->track_texture_updates = GetIniBoolOrInt(L"Rendering", L"track_texture_updates", 0, NULL);
+	// Parse gdeflate: "0"=off, "1"=CPU, "gpu" (or "2")=GPU
+	wchar_t gdeflate_buf[MAX_PATH];
+	if (GetIniStringAndLog(L"Rendering", L"gdeflate", 0, gdeflate_buf, MAX_PATH)) {
+		if (wcscmp(gdeflate_buf, L"gpu") == 0 || wcscmp(gdeflate_buf, L"2") == 0)
+			G->gdeflate = 2;
+		else if (wcscmp(gdeflate_buf, L"1") == 0)
+			G->gdeflate = 1;
+		else if (wcscmp(gdeflate_buf, L"0") == 0)
+			G->gdeflate = 0;
+		else {
+			IniWarningW(L"[Rendering] gdeflate: invalid value \"%ls\" (use 0, 1, or gpu)\n", gdeflate_buf);
+			G->gdeflate = 0;
+		}
+	} else {
+		G->gdeflate = 0;
+	}
+	LogInfo("GDDS support: %s\n", G->gdeflate == 2 ? "GPU" : G->gdeflate == 1 ? "CPU" : "disabled");
 
 	if (GetIniStringAndLog(L"Rendering", L"cache_resource_data", 0, setting, MAX_PATH)) {
 		if (wcscmp(setting, L"none") == 0)
@@ -5159,6 +5178,13 @@ static void MarkAllShadersDeferredUnprocessed()
 void ReloadConfig(HackerDevice *device)
 {
 	auto start = std::chrono::high_resolution_clock::now();
+
+	// Shutdown GPU decode before reload; will reinit if still enabled.
+	int old_gdeflate = G->gdeflate;
+	if (old_gdeflate == 2)
+		DStorageGPU::Shutdown();
+	// Drop decoded textures and retry GPU decode after a fixable failure.
+	Gdeflate::ResetForReload();
 
 	HackerContext *mHackerContext = device->GetHackerContext();
 

@@ -15,6 +15,7 @@
     <ClCompile Include="..\D3D_Shaders\Assembler.cpp" />
     <ClCompile Include="..\crc32c-hw-1.0.5\src\crc32c.cpp" />
     <ClCompile Include="CommandList.cpp" />
+    <ClCompile Include="Gdeflate.cpp" />
     <ClCompile Include="ResourceHash.cpp" />
     <ClCompile Include="HookedContext.cpp" />
     <ClCompile Include="HookedDevice.cpp" />
@@ -38,6 +39,7 @@
   <ItemGroup>
     <ClInclude Include="D3D11Wrapper.h" />
     <ClInclude Include="Globals.h" />
+    <ClInclude Include="Gdeflate.h" />
     <ClInclude Include="HackerContext.h" />
     <ClInclude Include="HackerDevice.h" />
     <ClInclude Include="Hunting.h" />
