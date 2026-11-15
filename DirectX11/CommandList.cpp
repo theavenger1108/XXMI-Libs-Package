@@ -531,10 +531,13 @@ void optimise_command_lists(HackerDevice *device)
 		//
 		// FIXME: This should itself ignore any checktextureoverrides
 		// inside these command lists
-		for (auto &tolkv : G->mTextureOverrideMap) {
-			for (TextureOverride &to : tolkv.second) {
-				ignore_cto_pre = ignore_cto_pre && to.command_list.noop();
-				ignore_cto_post = ignore_cto_post && to.post_command_list.noop();
+		{
+			std::lock_guard<std::mutex> lock(G->mTextureOverrideMapLock);
+			for (auto &tolkv : G->mTextureOverrideMap) {
+				for (TextureOverride &to : tolkv.second) {
+					ignore_cto_pre = ignore_cto_pre && to.command_list.noop();
+					ignore_cto_post = ignore_cto_post && to.post_command_list.noop();
+				}
 			}
 		}
 		for (auto &tof : G->mFuzzyTextureOverrides) {
@@ -1389,23 +1392,35 @@ void CheckTextureOverrideCommand::run(CommandListState *state)
 		state->this_target = &checked;
 		checked.FindTextureOverrides(state, NULL, &matches);
 
+		uint32_t saved_shader_hash = current_shader_hash;
+
 		if (run_pre_and_post_together) {
 			saved_post = state->post;
 			state->post = false;
-			for (i = 0; i < matches.size(); i++)
+			for (i = 0; i < matches.size(); i++) {
+				if (matches[i]->hash)
+					current_shader_hash = matches[i]->hash;
 				_RunCommandList(&matches[i]->command_list, state);
+			}
 			state->post = true;
-			for (i = 0; i < matches.size(); i++)
+			for (i = 0; i < matches.size(); i++) {
+				if (matches[i]->hash)
+					current_shader_hash = matches[i]->hash;
 				_RunCommandList(&matches[i]->post_command_list, state);
+			}
 			state->post = saved_post;
 		} else {
 			for (i = 0; i < matches.size(); i++) {
+				if (matches[i]->hash)
+					current_shader_hash = matches[i]->hash;
 				if (state->post)
 					_RunCommandList(&matches[i]->post_command_list, state);
 				else
 					_RunCommandList(&matches[i]->command_list, state);
 			}
 		}
+
+		current_shader_hash = saved_shader_hash;
 	}
 	state->this_target = saved_this;
 }
@@ -6602,8 +6617,17 @@ void CustomResource::LoadFromFile(ID3D11Device *mOrigDevice1)
 			std::vector<uint8_t> dds;
 			ID3D11Texture2D *gpu_texture = nullptr;
 			LogInfoW(L"Loading custom resource %s as GDDS, bind_flags=0x%03x\n", filename.c_str(), bind_flags);
+
+			uint32_t cur_hash = current_shader_hash;
+			bool has_override = false;
+			if (!G->mTextureOverrideMap.empty()) {
+				std::lock_guard<std::mutex> lock(G->mTextureOverrideMapLock);
+				has_override = G->mTextureOverrideMap.find(cur_hash) != G->mTextureOverrideMap.end();
+			}
+
 			hr = Gdeflate::DecodeFile(filename.c_str(), mOrigDevice1, bind_flags, misc_flags,
-					override_color_space == CustomColorSpace::SRGB, &dds, &gpu_texture);
+					override_color_space == CustomColorSpace::SRGB, &dds, &gpu_texture,
+					cur_hash, has_override);
 			if (SUCCEEDED(hr)) {
 				if (gpu_texture) {
 					// Decoded straight into a texture owned by this device.

@@ -156,7 +156,9 @@ namespace Gdeflate {
 HRESULT DecodeFile(const wchar_t *path, ID3D11Device *device,
 		D3D11_BIND_FLAG bind_flags, D3D11_RESOURCE_MISC_FLAG misc_flags,
 		bool force_srgb, std::vector<uint8_t> *dds,
-		ID3D11Texture2D **texture_out)
+		ID3D11Texture2D **texture_out,
+		uint32_t shader_hash,
+		bool has_override)
 {
 	*texture_out = nullptr;
 
@@ -268,9 +270,13 @@ HRESULT DecodeFile(const wchar_t *path, ID3D11Device *device,
 				uint32_t format = rd32(h + 0x80);
 				ID3D11Texture2D *gpu_texture = nullptr;
 
+				// When force_srgb or has_override is set, force GPU readback into DDS memory
+				// so that color-space conversions or TextureOverride replacements can be applied.
+				bool force_readback = force_srgb || has_override;
 				hr = DStorageGPU::DecodeTexture(file, segments, (size_t)total,
 						width, height, format, mips,
-						bind_flags, misc_flags, force_srgb, dds, &gpu_texture);
+						bind_flags, misc_flags, force_srgb, dds, &gpu_texture,
+						force_readback);
 				if (hr == S_OK) {
 					if (gpu_texture) {
 						// Ownership moves to the caller; nothing to cache.

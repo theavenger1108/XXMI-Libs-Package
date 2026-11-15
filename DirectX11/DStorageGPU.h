@@ -27,6 +27,8 @@ namespace DStorageGPU {
 	//          that cannot be expressed on a shared texture force the readback path.
 	// force_srgb: the shared texture would keep the header's color space, so a
 	//          requested sRGB override forces the readback path instead.
+	// force_readback: forces GPU decode followed by CPU readback to allow
+	//          TextureOverride substitution and custom processing.
 	HRESULT DecodeTexture(
 		const std::vector<uint8_t> &file_data,
 		size_t segments,
@@ -39,7 +41,8 @@ namespace DStorageGPU {
 		D3D11_RESOURCE_MISC_FLAG misc_flags,
 		bool force_srgb,
 		std::vector<uint8_t> *dds_out,
-		ID3D11Texture2D **texture_out
+		ID3D11Texture2D **texture_out,
+		bool force_readback = false
 	);
 
 	// Release all D3D12/DirectStorage resources. Called when switching back to CPU mode

@@ -609,7 +609,8 @@ HRESULT DecodeTexture(
 	D3D11_RESOURCE_MISC_FLAG misc_flags,
 	bool force_srgb,
 	std::vector<uint8_t> *dds_out,
-	ID3D11Texture2D **texture_out)
+	ID3D11Texture2D **texture_out,
+	bool force_readback)
 {
 	std::lock_guard<std::mutex> lock(g_gpu_lock);
 	double t0 = NowMs();
@@ -636,10 +637,11 @@ HRESULT DecodeTexture(
 	DXGI_FORMAT dxgi_format = (DXGI_FORMAT)format;
 	UINT bytes_per_block = BytesPerBlock(dxgi_format);
 	UINT dds_pitch = bytes_per_block ? ((width + 3) / 4) * bytes_per_block : 0;
-	// A requested sRGB override cannot be expressed on the shared texture, so use
-	// the readback path where the DDS loader applies it.
+	// A requested sRGB override cannot be expressed on the shared texture, and
+	// forced readback (for TextureOverride interception) also bypasses shared textures,
+	// so use the readback path where the DDS loader applies it.
 	bool texture_ok = mips == 1 && bytes_per_block && !misc_flags && !force_srgb &&
-		!(bind_flags & D3D11_BIND_DEPTH_STENCIL);
+		!force_readback && !(bind_flags & D3D11_BIND_DEPTH_STENCIL);
 
 	HRESULT hr = QueueDecode(h, file_data, segments);
 	g_ms_ds = NowMs() - t0;

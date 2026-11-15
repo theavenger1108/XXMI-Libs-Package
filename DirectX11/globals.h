@@ -8,6 +8,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <memory>
+#include <mutex>
 
 #include "DLLMainHook.h"
 #include "DirectXMath.h"
@@ -282,6 +283,7 @@ struct ShaderOverride {
 typedef std::unordered_map<UINT64, struct ShaderOverride> ShaderOverrideMap;
 
 struct TextureOverride {
+	uint32_t hash;
 	std::wstring ini_section;
 	int format;
 	int width;
@@ -310,6 +312,7 @@ struct TextureOverride {
 	CommandList post_command_list;
 
 	TextureOverride() :
+		hash(0),
 		format(-1),
 		width(-1),
 		height(-1),
@@ -605,6 +608,7 @@ struct Globals
 
 	ShaderOverrideMap mShaderOverrideMap;
 	TextureOverrideMap mTextureOverrideMap;
+	std::mutex mTextureOverrideMapLock;
 	FuzzyTextureOverrides mFuzzyTextureOverrides;
 
 	std::unordered_map<UINT64, ShaderModelCacheEntry> mShaderModelCache;
@@ -868,6 +872,7 @@ inline bool EnsureCOM()
 }
 
 extern Globals *G;
+extern thread_local uint32_t current_shader_hash;
 
 static inline ShaderMap::iterator lookup_shader_hash(ID3D11DeviceChild *shader)
 {
