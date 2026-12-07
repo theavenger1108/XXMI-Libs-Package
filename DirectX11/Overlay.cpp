@@ -11,7 +11,6 @@
 
 #include "log.h"
 #include "version.h"
-#include "D3D11Wrapper.h"
 #include "Globals.h"
 #include "profiling.h"
 
@@ -92,29 +91,6 @@ Overlay::Overlay(HackerDevice *pDevice, HackerContext *pContext, IDXGISwapChain 
 	mOrigDevice = mHackerDevice->GetPassThroughOrigDevice1();
 	mOrigContext = pContext->GetPassThroughOrigContext1();
 
-	// We are actively using the Device and Context, so we need to make
-	// sure they do not get Released without us.  This happened in FFXIV.
-	//
-	// We do not hold a reference on the swap chain, as that would prevent
-	// the swap chain from being released until the overlay is deleted, but
-	// the overlay will not be deleted until the swap chain is released,
-	// and since the overlay also holds references to the device and
-	// context this would prevent everything from being released. So long
-	// as the overlay exists we know the swap chain hasn't been released
-	// yet, so this is safe.
-	//
-	// Alternatively, we could forgo holding pointers to these at all,
-	// since we can always get access to the device and immediate context
-	// via SwapChain->GetParent(ID3D11Device) and GetImmediateContext(),
-	// but that would mean extra calls in a fast path.
-	//
-	// Note that the swap chain itself also holds references to these two
-	// now, so this is technically unecessary, but since the overlay code
-	// still accesses these it is more safer to leave this in place (more
-	// resistant to code changes in the swap chain breaking this).
-	mHackerDevice->AddRef();
-	mHackerContext->AddRef();
-
 	// The courierbold.spritefont is now included as binary resource data attached
 	// to the d3d11.dll.  We can fetch that resource and pass it to new SpriteFont
 	// to avoid having to drag around the font file. We get the module
@@ -177,6 +153,29 @@ Overlay::Overlay(HackerDevice *pDevice, HackerContext *pContext, IDXGISwapChain 
 		throw std::runtime_error("CreateInputLayout failed");
 
 	mPrimitiveBatch.reset(new DirectX::PrimitiveBatch<DirectX::VertexPositionColor>(mOrigContext));
+
+	// We are actively using the Device and Context, so we need to make
+	// sure they do not get Released without us.  This happened in FFXIV.
+	//
+	// We do not hold a reference on the swap chain, as that would prevent
+	// the swap chain from being released until the overlay is deleted, but
+	// the overlay will not be deleted until the swap chain is released,
+	// and since the overlay also holds references to the device and
+	// context this would prevent everything from being released. So long
+	// as the overlay exists we know the swap chain hasn't been released
+	// yet, so this is safe.
+	//
+	// Alternatively, we could forgo holding pointers to these at all,
+	// since we can always get access to the device and immediate context
+	// via SwapChain->GetParent(ID3D11Device) and GetImmediateContext(),
+	// but that would mean extra calls in a fast path.
+	//
+	// Note that the swap chain itself also holds references to these two
+	// now, so this is technically unecessary, but since the overlay code
+	// still accesses these it is more safer to leave this in place (more
+	// resistant to code changes in the swap chain breaking this).
+	mHackerDevice->AddRef();
+	mHackerContext->AddRef();
 }
 
 Overlay::~Overlay()
@@ -539,7 +538,7 @@ void Overlay::DrawOutlinedString(DirectX::SpriteFont *font, wchar_t const *text,
 // The active shader will show where we are in each list. / 0 / 0 will mean that we are not 
 // actively searching. 
 
-static void AppendShaderText(wchar_t *fullLine, wchar_t *type, int pos, size_t size)
+static void AppendShaderText(wchar_t *fullLine, const wchar_t *type, int pos, size_t size)
 {
 	bool vb = type && type[0] == L'V' && type[1] == L'B';
 	if (size == 0 && (!vb))
@@ -594,7 +593,7 @@ static void CreateShaderCountString(wchar_t *counts)
 
 static bool FindInfoText(wchar_t *info, UINT64 selectedShader)
 {
-	for each (pair<ID3D11DeviceChild *, OriginalShaderInfo> loaded in G->mReloadedShaders)
+	for (pair<ID3D11DeviceChild *, OriginalShaderInfo> loaded : G->mReloadedShaders)
 	{
 		if ((loaded.second.hash == selectedShader) && !loaded.second.infoText.empty())
 		{
@@ -645,7 +644,7 @@ std::wstring FormatSet(const std::set<uint32_t>& s, const std::wstring& sep, con
 // example, we'll show one line for each, but only those that are present
 // in ShaderFixes and have something other than a blank line at the top.
 
-void Overlay::DrawShaderInfoLine(char *type, UINT64 selectedShader, float *y, bool shader)
+void Overlay::DrawShaderInfoLine(const char *type, UINT64 selectedShader, float *y, bool shader)
 {
 	wchar_t osdString[maxstring];
 	Vector2 strSize;
@@ -689,7 +688,7 @@ void Overlay::DrawShaderInfoLine(char *type, UINT64 selectedShader, float *y, bo
 	strSize = mFont->MeasureString(osdString);
 
 	if (!G->verbose_overlay)
-		x = max(float(mResolution.x - strSize.x) / 2, 0);
+		x = std::max(float(mResolution.x - strSize.x) / 2.0f, 0.0f);
 
 	textPosition = Vector2(x, *y);
 	*y += strSize.y;
@@ -869,7 +868,7 @@ void ClearNotices()
 	LeaveCriticalSection(&notices.lock);
 }
 
-void LogOverlayW(LogLevel level, wchar_t *fmt, ...)
+void LogOverlayW(LogLevel level, const wchar_t *fmt, ...)
 {
 	bool show_overlay_message = (level == LOG_INFO) || G->gShowWarnings;
 
@@ -909,7 +908,7 @@ void LogOverlayW(LogLevel level, wchar_t *fmt, ...)
 // to LogOverlayW, because that would reverse the meaning of %s and %S in the
 // format string. Instead we do our own vLogInfo and _vsnprintf_s to handle the
 // format string correctly and convert the result to a wide string.
-void LogOverlay(LogLevel level, char *fmt, ...)
+void LogOverlay(LogLevel level, const char *fmt, ...)
 {
 	bool show_overlay_message = (level == LOG_INFO) || G->gShowWarnings;
 

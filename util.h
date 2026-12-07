@@ -21,12 +21,6 @@
 
 #include "D3D_Shaders\stdafx.h"
 
-#if MIGOTO_DX == 11
-#include "DirectX11\HookedDevice.h"
-#include "DirectX11\HookedContext.h"
-#endif // MIGOTO_DX
-
-
 // Sets the threshold for warning about IniParams size. The larger IniParams is
 // the more CPU -> GPU bandwidth we will require to update it, so we want to
 // discourage modders from picking arbitrarily high IniParams.
@@ -157,6 +151,38 @@ static char *readStringParameter(wchar_t *val)
 	return start;
 }
 
+// UTF-8 -> UTF-16 over [first, last) using the Win32 API.
+// Replaces std::wstring_convert (deprecated since C++17, removed in C++26).
+// Invalid sequences become U+FFFD instead of throwing.
+static std::wstring utf8_to_wstring(const char *first, const char *last)
+{
+	if (!first || last <= first)
+		return std::wstring();
+
+	int len = MultiByteToWideChar(CP_UTF8, 0, first, (int)(last - first), NULL, 0);
+	if (len <= 0)
+		return std::wstring();
+
+	std::wstring ret(len, L'\0');
+	MultiByteToWideChar(CP_UTF8, 0, first, (int)(last - first), &ret[0], len);
+	return ret;
+}
+static std::wstring utf8_to_wstring(const std::string &str)
+{
+	return utf8_to_wstring(str.data(), str.data() + str.size());
+}
+
+// Shader buffers are not null-terminated:
+// bound the search for the end of the first line by their size.
+static std::wstring utf8_first_line_to_wstring(const char *data, size_t size)
+{
+	if (!data || !size)
+		return std::wstring();
+
+	const char *newline = (const char *)memchr(data, '\n', size);
+	return utf8_to_wstring(data, newline ? newline : data + size);
+}
+
 static void BeepSuccess() 
 {
 	// High beep for success
@@ -224,7 +250,7 @@ static int _autoicmp(const char *s1, const char *s2)
 // To use this function be sure to terminate an EnumName_t list with {NULL, 0}
 // as it cannot use ArraySize on passed in arrays.
 template <class T1, class T2>
-static T2 lookup_enum_val(struct EnumName_t<T1, T2> *enum_names, T1 name, T2 default, bool *found=NULL)
+static T2 lookup_enum_val(struct EnumName_t<T1, T2> *enum_names, T1 name, T2 def, bool *found=NULL)
 {
 	for (; enum_names->name; enum_names++) {
 		if (!_autoicmp(name, enum_names->name)) {
@@ -237,10 +263,10 @@ static T2 lookup_enum_val(struct EnumName_t<T1, T2> *enum_names, T1 name, T2 def
 	if (found)
 		*found = false;
 
-	return default;
+	return def;
 }
 template <class T1, class T2>
-static T2 lookup_enum_val(struct EnumName_t<T1, T2> *enum_names, T1 name, size_t len, T2 default, bool *found=NULL)
+static T2 lookup_enum_val(struct EnumName_t<T1, T2> *enum_names, T1 name, size_t len, T2 def, bool *found=NULL)
 {
 	for (; enum_names->name; enum_names++) {
 		if (!_wcsnicmp(name, enum_names->name, len)) {
@@ -253,7 +279,7 @@ static T2 lookup_enum_val(struct EnumName_t<T1, T2> *enum_names, T1 name, size_t
 	if (found)
 		*found = false;
 
-	return default;
+	return def;
 }
 template <class T1, class T2>
 static T1 lookup_enum_name(struct EnumName_t<T1, T2> *enum_names, T2 val)
@@ -402,7 +428,7 @@ static T2 parse_enum_option_string_prefix(struct EnumName_t<T1, T2> *enum_names,
 
 #if MIGOTO_DX == 11
 // http://msdn.microsoft.com/en-us/library/windows/desktop/bb173059(v=vs.85).aspx
-static char *DXGIFormats[] = {
+static const char *DXGIFormats[] = {
 	"UNKNOWN",
 	"R32G32B32A32_TYPELESS",
 	"R32G32B32A32_FLOAT",
@@ -521,7 +547,7 @@ static char *DXGIFormats[] = {
 	"B4G4R4A4_UNORM"
 };
 
-static char *TexFormatStr(unsigned int format)
+static const char *TexFormatStr(unsigned int format)
 {
 	if (format < sizeof(DXGIFormats) / sizeof(DXGIFormats[0]))
 		return DXGIFormats[format];
@@ -691,30 +717,21 @@ static UINT dxgi_format_size(DXGI_FORMAT format)
 	}
 }
 
-
-static const char* type_name(IUnknown *object)
+template <typename T>
+static const char* type_name(T* object)
 {
-	ID3D11Device1 *device;
-	ID3D11DeviceContext1 *context;
-
 	// Seems that not even try / catch is safe in all cases of this
 	// (grumble grumble poorly designed grumble...). The only cases where
 	// we should be called on an object without type information is while
 	// hooking the device and/or context, so check if it is one of those
 	// cases:
-
-	device = lookup_hooked_device((ID3D11Device1*)object);
-	if (device)
-		return "Hooked_ID3D11Device";
-	context = lookup_hooked_context((ID3D11DeviceContext1*)object);
-	if (context)
-		return "Hooked_ID3D11DeviceContext";
-
 	try {
 		return typeid(*object).name();
-	} catch (__non_rtti_object) {
+	}
+	catch (__non_rtti_object) {
 		return "<NO_RTTI>";
-	} catch(bad_typeid) {
+	}
+	catch (bad_typeid) {
 		return "<NULL>";
 	}
 }
@@ -761,8 +778,8 @@ static string BinaryToAsmText(const void *pShaderBytecode, size_t BytecodeLength
 		int hexdump = 0, bool d3dcompiler_46_compat = true)
 {
 	string comments;
-	vector<byte> byteCode(BytecodeLength);
-	vector<byte> disassembly;
+	vector<byte_t> byteCode(BytecodeLength);
+	vector<byte_t> disassembly;
 	HRESULT r;
 
 	comments = "//   using 3Dmigoto v" + string(VER_FILE_VERSION_STR) + " on " + LogTime() + "//\n";
@@ -1085,7 +1102,7 @@ static std::map<int, char*> D3DFORMATS = {
 	{ 199, "BINARYBUFFER " }
 };
 
-static char *TexFormatStrDX9(D3DFORMAT format)
+static const char *TexFormatStrDX9(D3DFORMAT format)
 {
 	switch (format) {
 	case MAKEFOURCC('U', 'Y', 'V', 'Y'):
@@ -1608,3 +1625,5 @@ private:
 	float m_fps = 0.0f;
 	bool m_initialized = false;
 };
+
+bool iequals(std::string_view a, std::string_view b) noexcept;

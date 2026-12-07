@@ -6,6 +6,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "ReShadeRuntime.hpp"
+
 // This implements a lock dependency checker to detect possible deadlock
 // scenarios even if no deadlock was actually hit. It is inspired by the
 // lockdep subsystem of the Linux Kernel, but is not derived from it.
@@ -52,11 +54,18 @@
 // introduced any new locking bugs when splitting up 3DMigoto's lock or working
 // with code that uses it.
 
+static thread_local bool hooking_quirk_protection = false;
 
-static void(__stdcall *_EnterCriticalSection)(CRITICAL_SECTION *lock) = EnterCriticalSection;
-static void(__stdcall *_LeaveCriticalSection)(CRITICAL_SECTION *lock) = LeaveCriticalSection;
-static BOOL(__stdcall *_TryEnterCriticalSection)(CRITICAL_SECTION *lock) = TryEnterCriticalSection;
-static void(__stdcall *_DeleteCriticalSection)(CRITICAL_SECTION *lock) = DeleteCriticalSection;
+static LockStack& get_thread_lock_stack()
+{
+	static thread_local LockStack locks_held;
+	return locks_held;
+}
+
+static decltype(&::EnterCriticalSection) _EnterCriticalSection = ::EnterCriticalSection;
+static decltype(&::LeaveCriticalSection) _LeaveCriticalSection = ::LeaveCriticalSection;
+static decltype(&::TryEnterCriticalSection) _TryEnterCriticalSection = ::TryEnterCriticalSection;
+static decltype(&::DeleteCriticalSection) _DeleteCriticalSection = ::DeleteCriticalSection;
 
 // We store a list (set) of all locks taken *after* a given lock
 typedef std::unordered_set<CRITICAL_SECTION*> lock_graph_node;
@@ -201,6 +210,7 @@ static void validate_lock(LockStack &locks_held, CRITICAL_SECTION *new_lock)
 	std::vector<std::pair<CRITICAL_SECTION*, bool>> issues;
 	std::vector<LockStack> other_sides;
 	bool reported = false;
+	lock_graph_node *new_lock_after;
 
 	// First lock taken in any thread cannot lead to a deadlock - only
 	// starvation if we are already in deadlock:
@@ -227,16 +237,16 @@ static void validate_lock(LockStack &locks_held, CRITICAL_SECTION *new_lock)
 
 	// Check if any of the currently held locks appear in the new lock's
 	// after list, indicating an AB-BA deadlock scenario.
-	auto &new_lock_after = lock_graph[new_lock];
+	new_lock_after = &lock_graph[new_lock];
 	for (auto info = locks_held.begin(); info < locks_held.end() - 1; info++) {
 		// Add the newly taken lock to each currently held lock's after
 		// list, along with all the other locks in this lock's after
 		// list since their order will have been constrained by taking
 		// this lock:
 		lock_graph[info->lock].insert(new_lock);
-		lock_graph[info->lock].insert(new_lock_after.begin(), new_lock_after.end());
+		lock_graph[info->lock].insert(new_lock_after->begin(), new_lock_after->end());
 
-		if (!reported && new_lock_after.count(info->lock)) {
+		if (!reported && new_lock_after->count(info->lock)) {
 			if (overlay_reported.count({new_lock, info->lock})) {
 				issues.push_back({info->lock, false});
 			} else {
@@ -297,7 +307,7 @@ out_unlock:
 }
 
 static void push_lock(LockStack &locks_held, CRITICAL_SECTION *new_lock, uintptr_t ret,
-		char *function = NULL, int line = 0)
+		const char *function = NULL, int line = 0)
 {
 	size_t stack_hash = 0;
 
@@ -336,70 +346,61 @@ static void EnterCriticalSectionHook(CRITICAL_SECTION *lock)
 	if (ignore_caller((uintptr_t)_ReturnAddress()))
 		return _EnterCriticalSection(lock);
 
-	// If a TLS structure hasn't been allocated yet for this thread, we
-	// might be in the TLS allocation itself!
-	if (!TlsGetValue(tls_idx))
-		return _EnterCriticalSection(lock);
-
 	// Protect against reentrancy:
-	if (get_tls()->hooking_quirk_protection)
+	if (hooking_quirk_protection)
 		return _EnterCriticalSection(lock);
-	get_tls()->hooking_quirk_protection = true;
+	hooking_quirk_protection = true;
 
-	LockStack &locks_held = get_tls()->locks_held;
+	LockStack& locks_held = get_thread_lock_stack();
 	push_lock(locks_held, lock, (uintptr_t)_ReturnAddress());
 	validate_lock(locks_held, lock);
 
 	_EnterCriticalSection(lock);
 
-	get_tls()->hooking_quirk_protection = false;
+	hooking_quirk_protection = false;
 }
 
-void _EnterCriticalSectionPretty(CRITICAL_SECTION *lock, char *function, int line)
+void _EnterCriticalSectionPretty(CRITICAL_SECTION *lock, const char *function, int line)
 {
 	if (!lock_dependency_checks_enabled)
 		return EnterCriticalSection(lock);
 
 	// Protect against reentrancy:
-	if (get_tls()->hooking_quirk_protection)
+	if (hooking_quirk_protection)
 		return _EnterCriticalSection(lock);
-	get_tls()->hooking_quirk_protection = true;
+	hooking_quirk_protection = true;
 
-	LockStack &locks_held = get_tls()->locks_held;
+	LockStack& locks_held = get_thread_lock_stack();
 	push_lock(locks_held, lock, (uintptr_t)_ReturnAddress(), function, line);
 	validate_lock(locks_held, lock);
 
 	_EnterCriticalSection(lock);
 
-	get_tls()->hooking_quirk_protection = false;
+	hooking_quirk_protection = false;
 }
 
 static BOOL TryEnterCriticalSectionHook(CRITICAL_SECTION *lock)
 {
-	BOOL ret = _TryEnterCriticalSection(lock);
-	if (!ret)
-		return ret;
+    BOOL ret = _TryEnterCriticalSection(lock);
+    if (!ret)
+        return ret;
 
-	if (ignore_caller((uintptr_t)_ReturnAddress()))
-		return ret;
+    if (ignore_caller((uintptr_t)_ReturnAddress()))
+        return ret;
 
-	// If a TLS structure hasn't been allocated yet for this thread, we
-	// might be in the TLS allocation itself!
-	if (!TlsGetValue(tls_idx))
-		return ret;
+    // Protect against reentrancy:
+    if (hooking_quirk_protection)
+        return ret;
 
-	// Protect against reentrancy:
-	if (get_tls()->hooking_quirk_protection)
-		return ret;
-	get_tls()->hooking_quirk_protection = true;
+    hooking_quirk_protection = true;
 
-	// Updating the lock stack, but not the dependency list since the try
-	// lock is optional. TODO: Still check for applicable deadlocks
-	LockStack &locks_held = get_tls()->locks_held;
-	push_lock(locks_held, lock, (uintptr_t)_ReturnAddress());
+    // Updating the lock stack, but not the dependency list since the try
+    // lock is optional. TODO: Still check for applicable deadlocks
+    LockStack& locks_held = get_thread_lock_stack();
+    push_lock(locks_held, lock, (uintptr_t)_ReturnAddress());
 
-	get_tls()->hooking_quirk_protection = false;
-	return ret;
+    hooking_quirk_protection = false;
+    return ret;
 }
 
 static void LeaveCriticalSectionHook(CRITICAL_SECTION *lock)
@@ -409,39 +410,29 @@ static void LeaveCriticalSectionHook(CRITICAL_SECTION *lock)
 	if (ignore_caller((uintptr_t)_ReturnAddress()))
 		return;
 
-	// If a TLS structure hasn't been allocated yet for this thread, we
-	// might be in the TLS allocation itself!
-	if (!TlsGetValue(tls_idx))
-		return;
-
 	// Protect against reentrancy:
-	if (get_tls()->hooking_quirk_protection)
+	if (hooking_quirk_protection)
 		return;
-	get_tls()->hooking_quirk_protection = true;
+	hooking_quirk_protection = true;
 
-	LockStack *locks_held = &(get_tls()->locks_held);
-	for (auto i = locks_held->rbegin(); i != locks_held->rend(); i++) {
+	LockStack& locks_held = get_thread_lock_stack();
+	for (auto i = locks_held.rbegin(); i != locks_held.rend(); i++) {
 		if (i->lock == lock) {
 			// C++ gotcha: reverse_iterator::base() points to the *next* element
-			locks_held->erase(i.base() - 1);
+			locks_held.erase(i.base() - 1);
 			break;
 		}
 	}
 
-	get_tls()->hooking_quirk_protection = false;
+	hooking_quirk_protection = false;
 }
 
 static void DeleteCriticalSectionHook(CRITICAL_SECTION *lock)
 {
-	// If a TLS structure hasn't been allocated yet for this thread, we
-	// might be in the TLS allocation itself!
-	if (!TlsGetValue(tls_idx))
-		return;
-
 	// Protect against reentrancy:
-	if (get_tls()->hooking_quirk_protection)
+	if (hooking_quirk_protection)
 		return;
-	get_tls()->hooking_quirk_protection = true;
+	hooking_quirk_protection = true;
 
 	// Purge the lock from our data structures:
 	_EnterCriticalSection(&graph_lock);
@@ -464,12 +455,12 @@ static void DeleteCriticalSectionHook(CRITICAL_SECTION *lock)
 
 	_LeaveCriticalSection(&graph_lock);
 
-	get_tls()->hooking_quirk_protection = false;
+	hooking_quirk_protection = false;
 
 	_DeleteCriticalSection(lock);
 }
 
-void _InitializeCriticalSectionPretty(CRITICAL_SECTION *lock, char *lock_name)
+void _InitializeCriticalSectionPretty(CRITICAL_SECTION *lock, const char *lock_name)
 {
 	InitializeCriticalSection(lock);
 	// NOTE: If we have been called from a global constructor, this may
@@ -485,7 +476,6 @@ void _InitializeCriticalSectionPretty(CRITICAL_SECTION *lock, char *lock_name)
 
 void enable_lock_dependency_checks()
 {
-	SIZE_T hook_id;
 	HMODULE mod_handle;
 	MODULEINFO mod_info;
 
@@ -508,12 +498,21 @@ void enable_lock_dependency_checks()
 	}
 
 	// Deviare will itself take locks while we are hooking, so protect against re-entrancy:
-	get_tls()->hooking_quirk_protection = true;
+	hooking_quirk_protection = true;
 
-	cHookMgr.Hook(&hook_id, (void**)&_LeaveCriticalSection, LeaveCriticalSection, LeaveCriticalSectionHook);
-	cHookMgr.Hook(&hook_id, (void**)&_EnterCriticalSection, EnterCriticalSection, EnterCriticalSectionHook);
-	cHookMgr.Hook(&hook_id, (void**)&_TryEnterCriticalSection, TryEnterCriticalSection, TryEnterCriticalSectionHook);
-	cHookMgr.Hook(&hook_id, (void**)&_DeleteCriticalSection, DeleteCriticalSection, DeleteCriticalSectionHook);
+	bool hooks_queued = true;
 
-	get_tls()->hooking_quirk_protection = false;
+	hooks_queued &= QueueHook("LeaveCriticalSection", ::LeaveCriticalSection, LeaveCriticalSectionHook, &_LeaveCriticalSection);
+	hooks_queued &= QueueHook("EnterCriticalSection", ::EnterCriticalSection, EnterCriticalSectionHook, &_EnterCriticalSection);
+	hooks_queued &= QueueHook("TryEnterCriticalSection", ::TryEnterCriticalSection, TryEnterCriticalSectionHook, &_TryEnterCriticalSection);
+	hooks_queued &= QueueHook("DeleteCriticalSection", ::DeleteCriticalSection, DeleteCriticalSectionHook, &_DeleteCriticalSection);
+
+	const bool hooks_installed = InstallQueuedHooks();
+
+	if (!hooks_queued || !hooks_installed)
+	{
+		LogInfo("Failed to install one or more critical section hooks\n");
+	}
+
+	hooking_quirk_protection = false;
 }
