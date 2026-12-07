@@ -1,10 +1,13 @@
 # Plan – Replace the GDDS TextureOverride readback gate
 
-Status: proposed. Derived from the review of the uncommitted
-`current_shader_hash` change. This document changes no code.
+Status: agreed. Derived from the review of the uncommitted `current_shader_hash`
+change and the grilling round that settled the open decisions. This document
+changes no code.
 
 Supersedes `docs/improvement/PLAN_GDDS_TextureOverride_Readback_Fix.md` and
-`docs/improvement/PLAN_GDDS_GPU_TextureOverride.md` (both local-only, gitignored).
+`docs/improvement/PLAN_GDDS_GPU_TextureOverride.md` (both local-only, gitignored;
+deleted with this plan). Terms as defined in `GLOSSARY.md`; the decision itself
+is `docs/adr/0001-gdds-override-readback-gate.md`.
 
 ## Goal
 
@@ -34,56 +37,70 @@ for unrelated sections: it only checks the key, ignoring the section's
 `match_first_index`.
 
 The caller that actually knows is `CheckTextureOverrideCommand::run`
-(`CommandList.cpp:1395-1423`) — the only place a `TextureOverride` command list
-is ever executed.
+(`CommandList.cpp:1353-1426`) — the only place an override list is ever executed.
 
 ## Decision
 
-Replace the 32-bit `current_shader_hash` with a thread-local boolean
-`in_texture_override`, set only while a matched TextureOverride command list
-runs. A boolean also covers fuzzy sections, whose `TextureOverride::hash` is
-always `0`.
+Carry the flag on `CommandListState` as `bool in_texture_override`, set only
+while a matched override's command list runs. The state object is a stack local
+created per top-level run (`CommandList.cpp:441`), passed by pointer through
+every nested list, and already in scope at the single `Substantiate` call site —
+so it scopes itself: no global, no reset in `BeforeDraw`, no way for an
+exception to leave it set.
+
+A boolean also covers fuzzy sections, whose `TextureOverride::hash` is always
+`0`.
 
 Drop `TextureOverride::hash`, `mTextureOverrideMapLock` and both lock sites: the
 map is render-thread-only (`ReloadConfig` runs from `Present`,
 `HackerDXGI.cpp:268`, and already holds `mCriticalSection`,
-`IniHandler.cpp:3518`).
+`IniHandler.cpp:3518`). Record that with one comment at the declaration.
 
 ## Steps
 
-### 1. Replace the global – `DirectX11/globals.h`, `DirectX11/D3D11Wrapper.cpp`
+### 1. Add the field – `DirectX11/CommandList.h:60-61`, `DirectX11/CommandList.cpp:3403`
 
-- `globals.h:875`: `extern thread_local uint32_t current_shader_hash;` →
-  `extern thread_local bool in_texture_override;`.
-- `D3D11Wrapper.cpp:37`: same substitution,
-  `thread_local bool in_texture_override = false;`.
-- Keep `thread_local`: deferred and hooked contexts each have their own state.
+- `CommandList.h`, next to `post`/`aborted`: `bool in_texture_override;` with a
+  one-line comment: set while a matched override's command list runs.
+- `CommandList.cpp:3403`: `post(false),` → `post(false), in_texture_override(false),`.
 
 ### 2. Set it where an override list runs – `DirectX11/CommandList.cpp:1395-1423`
 
 In `CheckTextureOverrideCommand::run`:
 
-- Save `in_texture_override`, set it to `true` for the pre/post block, restore it
-  after, next to the existing `state->this_target` restore.
-- Delete the three `if (matches[i]->hash) current_shader_hash = ...` lines.
-- Set it before the loops, not inside, so fuzzy matches are covered too.
+- `uint32_t saved_shader_hash = current_shader_hash;` →
+  `bool saved = state->in_texture_override;` and set it `true` for the
+  pre/post block.
+- Restore at `:1423` (`state->in_texture_override = saved;`) instead of
+  `current_shader_hash = saved_shader_hash;`.
+- Delete the three `if (matches[i]->hash) current_shader_hash = ...` lines
+  (`:1401`, `:1407`, `:1414`). Setting it once before the loops covers fuzzy
+  matches and every list they run.
 
-### 3. Remove the draw-time value – `DirectX11/HackerContext.cpp:1031,1118`
+Saved-and-restored rather than plain `false`, so a nested override run unwinds
+to `true` and not to a lie.
+
+### 3. Remove the draw-time value – `DirectX11/HackerContext.cpp:1031,1118`,
+`DirectX11/globals.h:875`, `DirectX11/D3D11Wrapper.cpp:37`
 
 - Delete the `current_shader_hash = mCurrentIndexBuffer ? ...` line in
-  `BeforeDraw`.
-- Replace the `current_shader_hash = 0;` line in `AfterDraw` with
-  `in_texture_override = false;` at the *top* of `BeforeDraw`. A command list
-  that throws would otherwise leave the flag set for the rest of the frame.
-  (Same limit as today: a draw nested inside an override list clears the outer
-  flag. Accept it; note it in the comment.)
+  `BeforeDraw` and the `current_shader_hash = 0;` line in `AfterDraw`.
+- Delete the `extern thread_local uint32_t current_shader_hash;` declaration and
+  its definition in `D3D11Wrapper.cpp:37`.
 
-### 4. Pass the flag when loading – `DirectX11/CommandList.cpp:6621-6630`
+No replacement line anywhere: with the flag on the state object there is nothing
+to reset between draws.
 
-- Delete `cur_hash`, `has_override`, the `mTextureOverrideMap` lookup and its
-  `std::lock_guard` (also removes the unlocked `empty()` read).
-- Pass `in_texture_override` as the new readback argument to
-  `Gdeflate::DecodeFile`.
+### 4. Thread it to the loader
+
+- `CommandList.h:610` / `CommandList.cpp:6423`: `Substantiate(..., bool force_readback)`.
+- `CommandList.h:623` / `CommandList.cpp:6569`: `LoadFromFile(..., bool force_readback)`,
+  passed on at `:6463`.
+- `CommandList.cpp:9918`: the only `Substantiate` caller already has `state`, so
+  pass `state->in_texture_override`.
+- `CommandList.cpp:6621-6630`: delete `cur_hash`, `has_override`, the
+  `mTextureOverrideMap` lookup and its `std::lock_guard` (also removes the
+  unlocked `empty()` read), and pass the flag straight to `DecodeFile`.
 
 ### 5. Delete the dead hash and mutex
 
@@ -92,27 +109,29 @@ In `CheckTextureOverrideCommand::run`:
 - `IniHandler.cpp:3520` and `CommandList.cpp:534-542`: the two lock sites.
 - `globals.h:611` `std::mutex mTextureOverrideMapLock;` and `globals.h:11`
   `#include <mutex>` (confirm nothing else in that header needs it).
+- One comment at the `mTextureOverrideMap` declaration: render-thread only, under
+  `mCriticalSection` during `ReloadConfig`.
 
 Do not touch `TextureOverrideFuzzyMatch::hash` in `ResourceHash.h`; that is a
 different field.
 
-### 6. Simplify the decoder API – `DirectX11/Gdeflate.h`, `DirectX11/Gdeflate.cpp`
+### 6. One flag in the decoder – `DirectX11/Gdeflate.h`, `Gdeflate.cpp`,
+`DirectX11/DStorageGPU.h`, `DStorageGPU.cpp`
 
-- `Gdeflate.h:19-24` / `Gdeflate.cpp:160-161`: `uint32_t shader_hash` is unused.
-  Replace `shader_hash, has_override` with one `bool force_readback = false`.
-- `Gdeflate.cpp:273-279`: `bool readback = force_srgb || force_readback;` and
-  pass `readback` on.
-- Update the header comment: set while any matched TextureOverride command list
-  runs, hash or fuzzy.
+- `Gdeflate.h:19-24` / `Gdeflate.cpp:156-161`: `uint32_t shader_hash` is unused and
+  `has_override` duplicates `force_srgb`. Keep one `bool force_readback`.
+- `Gdeflate.cpp:273-279`: delete the local `force_readback = force_srgb ||
+  has_override;` and pass the parameter through.
+- `DStorageGPU.cpp:600-613` / `.h`: drop `bool force_srgb`; `texture_ok`
+  (`:643-644`) tests `!force_readback` only.
+- `CommandList.cpp:6628-6630`: pass `override_color_space == CustomColorSpace::SRGB ||
+  force_readback` — a colour-space override needs the DDS loader as much as an
+  override does. Update the comments at `DStorageGPU.cpp:640-642` and in
+  `Gdeflate.h` to say both reasons.
 
-Optional, do only if you want one meaning per flag: `force_srgb` inside
-`DStorageGPU::DecodeTexture` is used for exactly one thing, `texture_ok`
-(`DStorageGPU.cpp:643-644`). Delete it, keep `force_readback`, and let callers
-pass `force_srgb_requested || in_texture_override`. ~6 lines net.
+### 7. Do not keep override readbacks in RAM – `DirectX11/Gdeflate.cpp:290-295,359-363`
 
-### 7. Do not keep override readbacks in RAM – `DirectX11/Gdeflate.cpp:290-295`
-
-Cache the readback DDS only when the readback was not forced by an override:
+Cache the DDS only when the readback was not forced:
 
 ```cpp
 if (!force_readback) {
@@ -123,76 +142,94 @@ if (!force_readback) {
 // upgrade to a byte-capped cache if real packs hit it.
 ```
 
-The override DDS is consumed immediately by `CreateDDSTextureFromMemoryEx`. Left
-as is, every override texture adds its full uncompressed size (~16 MiB for one
-4K BC3) to the process until reload or exit. The CPU path (`:359-363`) keeps its
-cache; that one predates the change.
+Both write sites, not just the GPU one: the CPU path (`:359-363`) caches today
+and would otherwise keep the whole pack in memory at `gdeflate = 1`.
 
-### 8. Make the decision visible – `DirectX11/Gdeflate.cpp:288`
+The cache is per-session (cleared by `ResetForReload`, `:373`) and keyed on path
+alone, so it buys repeat loads within one session and nothing across sessions.
+The shared-texture path never writes it (`:281-286`), so no cache entry can
+poison an override.
 
-The readback log line is identical for sRGB, format/pitch fallback and override
-readback. Add the reason:
+### 8. Make the decision visible – `DirectX11/CommandList.cpp:6619`
+
+Extend the existing per-texture line rather than adding a second one:
 
 ```cpp
-LogInfoW(L"  GDDS: %ls not usable on the GPU path, decoding on CPU\n", path);  // existing
-LogInfo("  GDDS: GPU decode succeeded (readback)\n");                        // existing
-LogInfoW(L"  GDDS: readback forced by TextureOverride: %ls\n", path);         // new
+LogInfoW(L"Loading custom resource %s as GDDS, bind_flags=0x%03x%s\n",
+    filename.c_str(), bind_flags, force_readback ? L", readback" : L"");
 ```
 
-Without it, manual case 2 below cannot be told apart from a lucky fallback.
+One line per texture instead of two, still greppable (`as GDDS` + `, readback`).
+Without it, verification case 2 below cannot be told apart from a lucky
+format/pitch fallback.
 
-### 9. Documentation – `README.md:20`, plan headers
+### 9. Documentation – `README.md:20`, `GLOSSARY.md`, ADR
 
 - `README.md:20`: keep "Texture++" (it is the project name), but say when the
   readback happens — only when a TextureOverride section's own command list
-  loads the `.gdds`.
-- Keep the `force_readback` comments in `Gdeflate.h` and `DStorageGPU.h` in
-  sync with step 6.
+  loads the `.gdds`, or the section asks for an sRGB override.
+- Keep the `force_readback` comments in `Gdeflate.h` and `DStorageGPU.h` in sync
+  with step 6.
+- No change needed in `GLOSSARY.md`; its readback/shared-texture entries already
+  describe the two paths this plan selects between.
 
 ## Order of work
 
 1. Steps 1-4: the fix. One commit.
-2. Steps 5-7: delete the dead hash/mutex, simplify the API, fix the cache. One
-   commit.
+2. Steps 5-7: delete the dead hash/mutex, one flag in the decoder, fix the cache.
+   One commit.
 3. Steps 8-9: log line and docs. One commit.
 4. Build and run the manual cases after each commit.
 
-Expected size: about 30 lines removed, 8 added.
+Expected size: about 30 lines removed, 10 added.
 
 ## Verification
 
 Build `Zip Release` x64 and Win32.
 
+Acceptance case — the reference pack on this machine:
+
+- `D:\XXMI Launcher\Mods\Texture++ Finale 4K` — 17,714 `.gdds`, 55.8 GB, every
+  resource referenced from exactly one `[TextureOverride]` (1,254 / 2,036 / 14,424
+  across `Base_4X` / `Core_4X` / `World_4X`).
+- Load it with `$costume_mods = 1` — `[ShaderRegexEnableTextureOverrides] run =
+  CommandListSkin` is gated on it in `Core\GIMI\main.ini`, and `CommandListSkin`
+  is what issues the `checktextureoverride` lines.
+- Pass: costumes render, and the log shows `as GDDS, readback` for the overridden
+  textures.
+
 Manual, `gdeflate = gpu` unless stated:
 
-1. GDDS texture, no TextureOverride: still `GPU decode + shared texture`.
-2. Hash-keyed TextureOverride binding a GDDS: new override log line, readback,
-   texture appears.
+1. GDDS texture, no TextureOverride: still `GPU decode + shared texture`, no
+   `, readback` in the loading line.
+2. Hash-keyed TextureOverride binding a GDDS: `, readback`, texture appears.
 3. Fuzzy-only TextureOverride (`match_index_count`, no `hash=`): same.
-4. GDDS bound from a `[ShaderOverride]` list, no override section: shared
-   texture path, no override log line.
+4. GDDS bound from a `[ShaderOverride]` list, no override section: shared texture
+   path, no `, readback`.
 5. `checktextureoverride` nested in a `CommandList` inside a TextureOverride:
-   readback both levels, flag restored afterwards.
+   readback both levels, flag back to `true` after the inner run.
 6. `reload_config` right after an override draw: no crash, no readback on the
    next non-override draw.
-7. `gdeflate = 1` and `gdeflate = 0`: unchanged.
-8. Memory: load a pack with several 4K GDDS overrides, watch the process; it must
-   not grow by one full DDS per texture for the session.
+7. `gdeflate = 1` and `gdeflate = 0`: unchanged; at `gdeflate = 1` the CPU path
+   must honour the same `, readback` and must not cache.
+8. Memory: load the reference pack, watch the process; it must not grow by one
+   full DDS per texture for the session.
 
 Static checks:
 
-- `rg "current_shader_hash|mTextureOverrideMapLock|shader_hash" DirectX11` → no hits.
-- `rg "in_texture_override" DirectX11` → declaration, `CheckTextureOverrideCommand`,
-  `BeforeDraw` reset, `LoadFromFile` read.
+- `rg "current_shader_hash|mTextureOverrideMapLock|has_override" DirectX11` → no hits.
+- `rg "in_texture_override" DirectX11` → declaration, ctor init,
+  `CheckTextureOverrideCommand::run`, `Substantiate` call site.
+- `rg "force_readback" DirectX11` → one meaning per site, no `has_override`.
 
 There is no automated harness for the DLL; the log lines are the test.
 
 ## Non-goals
 
-- No new cache policy beyond the existing reload clear.
-- No change to `DStorageGPU` decode logic (except the optional flag merge).
-- No general fix for thread-safety of `mTextureOverrideMap`; that stays
-  render-thread-only under `mCriticalSection`, as it is today.
+- No support for `this =` on the shared-texture path. That is the alternative to
+  this whole plan and a much larger change; see the ADR.
+- No new cache policy beyond the skip in step 7.
+- No general fix for thread-safety of `mTextureOverrideMap`.
 - No change to fuzzy matching or command-list ordering.
 
 ## Risks
@@ -202,9 +239,14 @@ There is no automated harness for the DLL; the log lines are the test.
   in normal play, so this is not expected. If support sees a real case, set the
   flag from the draw handler using a resource hash — never a shader hash.
 - Fuzzy overrides now read back: slower to load, correct output.
-- Known remaining limit, to be a `shortcut:` comment next to the
+- Every GDDS in an override-driven pack pays a GPU decode plus a readback instead
+  of the shared-texture path. Accepted as the design for now; the reference pack
+  makes that 100% of its textures.
+- First-load-wins, to be a `shortcut:` comment next to the
   `if (substantiated) return;` early return (`CommandList.cpp:6432`): a GDDS
-  resource first loaded outside an override was already created as a shared
-  texture, so a later use inside an override keeps it. Fix only if real packs
-  share a resource across sections.
+  resource first loaded outside an override keeps its shared texture, so a later
+  use inside an override stays broken. Checked against the reference pack and
+  every other ini shipped here: no resource is referenced from more than one
+  section, so no pack on this machine can hit it. Fix only if a real pack is
+  reported.
 - Rollback is the three commits; the current approach stays in git history.

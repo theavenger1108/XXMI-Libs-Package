@@ -25,10 +25,9 @@ namespace DStorageGPU {
 	//          not re-parse the segment table.
 	// bind_flags/misc_flags: what the caller would pass to the DDS loader; misc flags
 	//          that cannot be expressed on a shared texture force the readback path.
-	// force_srgb: the shared texture would keep the header's color space, so a
-	//          requested sRGB override forces the readback path instead.
-	// force_readback: forces GPU decode followed by CPU readback to allow
-	//          TextureOverride substitution and custom processing.
+	// force_readback: decode through the CPU instead of handing back a shared texture,
+	//          because the caller needs the DDS bytes (colour-space override,
+	//          TextureOverride replacement).
 	HRESULT DecodeTexture(
 		const std::vector<uint8_t> &file_data,
 		size_t segments,
@@ -39,7 +38,6 @@ namespace DStorageGPU {
 		uint32_t mips,
 		D3D11_BIND_FLAG bind_flags,
 		D3D11_RESOURCE_MISC_FLAG misc_flags,
-		bool force_srgb,
 		std::vector<uint8_t> *dds_out,
 		ID3D11Texture2D **texture_out,
 		bool force_readback = false

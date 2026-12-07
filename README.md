@@ -17,7 +17,7 @@
 * GPU-to-INI scope data transfer support via `store` command (backward-compatible with GIMI `.dll` implementation).
 * Periodic auto-saving of mod settings (persistent vars are saved to `d3dx_user.ini` every 1 minute by default).
 * Support for remote DLL loading (allows the loader `.exe` to reside in a separate directory).
-* GPU DirectStorage GDDS decompression (`gdeflate = gpu`) with Texture++ `TextureOverride` support via selective readback.
+* GPU DirectStorage GDDS decompression (`gdeflate = gpu`) with Texture++ `TextureOverride` support: a `.gdds` loaded from a `TextureOverride` section's own command list, or one asking for an sRGB override, is GPU-decoded and read back through the DDS loader so the section can replace it. Every other GDDS goes straight to a shared texture.
 
 ## Special Thanks
 

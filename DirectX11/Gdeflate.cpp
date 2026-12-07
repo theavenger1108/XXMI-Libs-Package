@@ -155,10 +155,8 @@ namespace Gdeflate {
 
 HRESULT DecodeFile(const wchar_t *path, ID3D11Device *device,
 		D3D11_BIND_FLAG bind_flags, D3D11_RESOURCE_MISC_FLAG misc_flags,
-		bool force_srgb, std::vector<uint8_t> *dds,
-		ID3D11Texture2D **texture_out,
-		uint32_t shader_hash,
-		bool has_override)
+		bool force_readback, std::vector<uint8_t> *dds,
+		ID3D11Texture2D **texture_out)
 {
 	*texture_out = nullptr;
 
@@ -270,12 +268,11 @@ HRESULT DecodeFile(const wchar_t *path, ID3D11Device *device,
 				uint32_t format = rd32(h + 0x80);
 				ID3D11Texture2D *gpu_texture = nullptr;
 
-				// When force_srgb or has_override is set, force GPU readback into DDS memory
-				// so that color-space conversions or TextureOverride replacements can be applied.
-				bool force_readback = force_srgb || has_override;
+				// A forced readback must land in DDS memory: that is where the
+				// colour-space override and TextureOverride replacement happen.
 				hr = DStorageGPU::DecodeTexture(file, segments, (size_t)total,
 						width, height, format, mips,
-						bind_flags, misc_flags, force_srgb, dds, &gpu_texture,
+						bind_flags, misc_flags, dds, &gpu_texture,
 						force_readback);
 				if (hr == S_OK) {
 					if (gpu_texture) {
@@ -288,7 +285,7 @@ HRESULT DecodeFile(const wchar_t *path, ID3D11Device *device,
 					LogInfo("  GDDS: GPU decode succeeded (readback)\n");
 
 					// Cache result
-					{
+					if (!force_readback) {
 						std::lock_guard<std::mutex> cache_lock(g_cache_lock);
 						g_decode_cache[path] = *dds;
 					}
@@ -357,7 +354,9 @@ HRESULT DecodeFile(const wchar_t *path, ID3D11Device *device,
 	LogInfo("  GDDS: %zu segments, %zu bytes decompressed\n", segments, (size_t)total);
 	
 	// Cache decoded result
-	{
+	// shortcut: an override texture used by two resources is decoded twice;
+	// upgrade to a byte-capped cache if real packs hit it.
+	if (!force_readback) {
 		std::lock_guard<std::mutex> lock(g_cache_lock);
 		g_decode_cache[path] = *dds;
 	}

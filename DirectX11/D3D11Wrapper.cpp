@@ -34,7 +34,6 @@
 // needing to change every reference.
 Globals StaticG;
 Globals *G = &StaticG;
-thread_local uint32_t current_shader_hash = 0;
 
 FILE *LogFile = 0;		// off by default.
 bool gLogDebug = false;

@@ -1028,8 +1028,6 @@ void HackerContext::BeforeDraw(DrawContext &data)
 
 	DeferredShaderReplacementBeforeDraw();
 
-	current_shader_hash = mCurrentIndexBuffer ? mCurrentIndexBuffer : (uint32_t)mCurrentPixelShader;
-
 	// Override settings?
 	if (!G->mShaderOverrideMap.empty()) {
 		ShaderOverrideMap::iterator i;
@@ -1114,8 +1112,6 @@ void HackerContext::AfterDraw(DrawContext &data)
 		RestoreInputLayout();
 		mOriginalInputLayout = nullptr;
 	}
-
-	current_shader_hash = 0;
 
 	if (Profiling::mode == Profiling::Mode::SUMMARY)
 		Profiling::end(&profiling_state, &Profiling::draw_overhead);

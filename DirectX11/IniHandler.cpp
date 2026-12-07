@@ -3517,8 +3517,6 @@ static void ParseTextureOverrideSections()
 	//  We actually already lock the entire config reload, so this is redundant -DSS
 	EnterCriticalSectionPretty(&G->mCriticalSection);
 
-	std::lock_guard<std::mutex> override_map_lock(G->mTextureOverrideMapLock);
-
 	G->mTextureOverrideMap.clear();
 	G->mFuzzyTextureOverrides.clear();
 	InvalidateTextureOverrideCandidates();
@@ -3547,7 +3545,6 @@ static void ParseTextureOverrideSections()
 
 		G->mTextureOverrideMap[hash].emplace_back(); // C++ gotcha: invalidates pointers into the vector
 		override = &G->mTextureOverrideMap[hash].back();
-		override->hash = hash;
 		override->ini_section = id;
 
 		// Important that we do *not* register the command lists yet:
