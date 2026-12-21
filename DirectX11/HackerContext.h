@@ -124,6 +124,7 @@ private:
 	ID3D11Device1 *mOrigDevice1;
 	ID3D11DeviceContext1 * _orig;
 	HackerDevice *mHackerDevice;
+	bool mImmediate;
 
 	LONG _ref = 1;
 

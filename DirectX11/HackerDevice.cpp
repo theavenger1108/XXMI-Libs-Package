@@ -1621,10 +1621,10 @@ HRESULT STDMETHODCALLTYPE HackerDevice::QueryInterface(REFIID riid, void** ppvOb
 
 	// Do not proxy calls coming from DXGI
 	// The 'IDXGIOutput1::DuplicateOutput' implementation for example queries the device, then gets the adapter from the device and attempts to call an internal function on that adapter object, which crashes if it is the proxied object
-	extern std::filesystem::path get_system_path();
+	static const HMODULE dxgi_module = GetModuleHandleW(L"dxgi.dll");
 	if (HMODULE return_module = nullptr;
 		GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(_ReturnAddress()), &return_module) &&
-		return_module == GetModuleHandleW((get_system_path() / L"dxgi.dll").c_str()))
+		dxgi_module != nullptr && return_module == dxgi_module)
 	{
 		HRESULT hr = _orig->QueryInterface(riid, ppvObj);
 		LogDebug("[HackerDevice]: QueryInterface(%s) -> %p (hr=0x%08X via=dxgi_original this=%p@%p)\n",
@@ -1689,17 +1689,11 @@ HRESULT STDMETHODCALLTYPE HackerDevice::QueryInterface(REFIID riid, void** ppvOb
 	//		return E_NOINTERFACE;
 	//}
 
-	if (riid == __uuidof(ID3D11Device2) ||
-		riid == __uuidof(ID3D11Device3) ||
-		riid == __uuidof(ID3D11Device4) ||
-		riid == __uuidof(ID3D11Device5))
-	{
-		LogDebug("[HackerDevice]: QueryInterface(%s) -> NOT_IMPLEMENTED (hr=0x%08X via=blocked this=%p@%p)\n",
-			NameFromIID(riid).c_str(), static_cast<unsigned int>(E_NOINTERFACE), this, _orig);
-		return E_NOINTERFACE;
-	}
-
 	// Unimplemented interfaces:
+	//   ID3D11Device2        {9D06DFFA-D1E5-4D07-83A8-1BB123F2F841} - pass through unwrapped, like the old wrapper
+	//   ID3D11Device3        {A05C8C37-D2C6-4732-B3A0-9CE0B0DC9AE6}
+	//   ID3D11Device4        {8992AB71-02E6-4B8D-BA48-B056DCDA42C4}
+	//   ID3D11Device5        {8FFDE202-A0E7-45DF-9E01-E837801B5EA0}
 	//   ID3D11Debug        {79CF2233-7536-4948-9D36-1E4692DC5760}
 	//   ID3D11InfoQueue    {6543DBB6-1B48-42F5-AB82-E97EC74326F6}
 	//   ID3D11Multithread  {9B7E4E00-342C-4106-A19F-4F2704F689F0}

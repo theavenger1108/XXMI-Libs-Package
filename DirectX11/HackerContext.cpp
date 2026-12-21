@@ -100,6 +100,7 @@ HackerContext::HackerContext(ID3D11Device1 *pDevice1, ID3D11DeviceContext1 *pCon
 	mOrigDevice1 = pDevice1;
 	_orig = pContext1;
 	mHackerDevice = NULL;
+	mImmediate = pContext1->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE;
 
 	memset(mCurrentVertexBuffers, 0, sizeof(mCurrentVertexBuffers));
 	mCurrentIndexBuffer = 0;
@@ -126,7 +127,7 @@ HackerContext::HackerContext(ID3D11Device1 *pDevice1, ID3D11DeviceContext1 *pCon
 
 	// Initialize DHash only for immediate contexts.
 	// Synchronous GPU readback is not supported on deferred contexts.
-	if (pContext1->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)
+	if (mImmediate)
 	{
 		HRESULT hr = mDHasher.Initialize(pDevice1);
 
@@ -1159,7 +1160,7 @@ ULONG STDMETHODCALLTYPE HackerContext::AddRef(void)
 
 	// The immediate context is owned by HackerDevice.
 	// External references share the device's reference count.
-	if (orig->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)
+	if (mImmediate)
 	{
 		HackerDevice* const device = mHackerDevice;
 		const ULONG ref_device = device->AddRef();
@@ -1183,7 +1184,7 @@ STDMETHODIMP_(ULONG) HackerContext::Release(THIS)
 	ID3D11DeviceContext1* const orig = _orig;
 
 	// Immediate context references are delegated to HackerDevice.
-	if (orig->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)
+	if (mImmediate)
 	{
 		HackerDevice* const device = mHackerDevice;
 		// Release may destroy this context wrapper, so save values first.
@@ -1310,16 +1311,10 @@ HRESULT STDMETHODCALLTYPE HackerContext::QueryInterface(
 		return S_OK;
 	}
 
-	if (riid == __uuidof(ID3D11DeviceContext2) ||
-		riid == __uuidof(ID3D11DeviceContext3) ||
-		riid == __uuidof(ID3D11DeviceContext4))
-	{
-		LogDebug("[HackerContext]: QueryInterface(%s) -> NOT_IMPLEMENTED (hr=0x%08X via=blocked this=%p@%p)\n",
-			NameFromIID(riid).c_str(), static_cast<unsigned int>(E_NOINTERFACE), this, _orig);
-		return E_NOINTERFACE;
-	}
-
 	// Unimplemented interfaces:
+	//   ID3D11DeviceContext2 {420D5B32-B90C-4DA4-BEF0-359F6A24A83A} - pass through unwrapped, like the old wrapper
+	//   ID3D11DeviceContext3 {B4E3C01D-E79E-4637-91B2-510E9F4C9B8F}
+	//   ID3D11DeviceContext4 {917600DA-F58C-4C33-98D8-3E15B390FA24}
 	//   ID3D11VideoContext  {61F21C45-3C0E-4a74-9CEA-67100D9AD5E4}
 	//   ID3D11VideoContext1 {A7F026DA-A5F8-4487-A564-15E34357651E}
 	//   ID3D11VideoContext2 {C4E7374C-6243-4D1B-AE87-52B4F740E261}

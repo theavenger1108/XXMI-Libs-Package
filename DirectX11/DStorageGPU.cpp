@@ -23,6 +23,23 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 
+// d3d11.dll exports a ReShade proxy named D3D12CreateDevice, so calling the
+// imported symbol lands in our own DLL and dies when D3D12 hooks are not
+// registered. Resolve the operating system's d3d12.dll directly instead.
+typedef HRESULT(WINAPI *PFN_D3D12CreateDevice)(IUnknown *pAdapter,
+		D3D_FEATURE_LEVEL MinimumFeatureLevel, REFIID riid, void **ppDevice);
+
+PFN_D3D12CreateDevice ResolveD3D12CreateDevice()
+{
+	static PFN_D3D12CreateDevice fn = nullptr;
+	if (!fn) {
+		HMODULE d3d12 = LoadLibraryW(L"d3d12.dll");
+		if (d3d12)
+			fn = (PFN_D3D12CreateDevice)GetProcAddress(d3d12, "D3D12CreateDevice");
+	}
+	return fn;
+}
+
 const UINT32 kHeaderSize = 0x94;
 const UINT32 kStagingBufferSize = 32 * 1024 * 1024; // 32 MB
 
@@ -456,7 +473,9 @@ HRESULT Initialize(ID3D11Device *d3d11_device)
 		return hr;
 	}
 
-	hr = D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&g_d3d12_device));
+	PFN_D3D12CreateDevice create_device = ResolveD3D12CreateDevice();
+	hr = create_device ? create_device(adapter.Get(), D3D_FEATURE_LEVEL_11_0,
+			IID_PPV_ARGS(&g_d3d12_device)) : E_FAIL;
 	if (FAILED(hr)) {
 		LogOverlayW(LOG_WARNING, L"DStorageGPU: D3D12CreateDevice failed: 0x%x\n", hr);
 		Cleanup();
